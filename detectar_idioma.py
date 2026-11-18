@@ -31,15 +31,18 @@ MODELO_WHISPER = "small"
 
 SAMPLE_RATE = 16000
 
-# Ventanas que se analizan: inicio y puntos relativos del video, para saltar intros con música
-POSICIONES_VENTANA = (0.0, 0.4, 0.75)
+# Ventanas que se analizan: puntos relativos del video, repartidos para no perder la voz
+# si solo aparece en una parte (intros con música, voz al final...). Más ventanas = más lento.
+POSICIONES_VENTANA = (0.0, 0.2, 0.4, 0.6, 0.8)
 DURACION_VENTANA   = 30.0
 
 # Mínimo de segundos con voz (sumando ventanas) para considerar que el video tiene habla
 MIN_SEGUNDOS_VOZ = 3.0
 
-# Probabilidad mínima del idioma ganador; por debajo no se asigna idioma
-UMBRAL_IDIOMA = 0.60
+# Probabilidad mínima del idioma ganador; por debajo no se asigna idioma.
+# Whisper "small" reparte la probabilidad entre idiomas parecidos (es/pt/gl/ca) y con voz clara
+# a veces el correcto quedaba bajo 0.60. El ruido lo sigue filtrando AST (UMBRAL_VOZ_AST).
+UMBRAL_IDIOMA = 0.45
 
 # Energía RMS por debajo de la cual se considera silencio (mismo criterio que ia_video_service)
 UMBRAL_SILENCIO_RMS = 1e-4

@@ -81,12 +81,12 @@ DB_DATABASE=...
 - Language and `Music` tags are excluded from KNN voting; they come from `detectar_idioma.py` instead
 
 **Music and spoken language (`detectar_idioma.py`):**
-- Analyzes 30 s windows at 0%, 40%, 75% of the video
+- Analyzes 30 s windows at 0%, 20%, 40%, 60%, 80% of the video (`POSICIONES_VENTANA`; short videos collapse to fewer windows)
 - Music: AST (`MIT/ast-finetuned-audioset-10-10-0.4593`, AudioSet labels Music/Speech/Singing) says whether music is present; relative loudness decides whether it is the protagonist. A window has dominant music if P(music) ≥ `UMBRAL_MUSICA` (0.5) AND:
   - window with voice (≥ `MIN_SEGUNDOS_VOZ_VENTANA` 1 s, VAD) and pauses (≥ `MIN_SEGUNDOS_PAUSA` 2 s): level of pauses (75th percentile, 50 ms frames) − level of voice (median) ≥ −`UMBRAL_FONDO_DB` (10 dB). Quiet background music under speech is NOT Music; music as loud as the voice is
   - no voice (instrumental) or continuous voice: P(singing) ≥ `UMBRAL_CANTO` (0.3) OR P(speech) < `UMBRAL_HABLA` (0.5). Singing labels exclude "Vocal music"/"Song" (AST fires them on any music)
   - video gets `Music` if ≥ `FRACCION_MUSICA` (50%) of windows do. Per-window difference is returned as `dif_fondo_db` (None = not measurable), printed by `etiquetar_idioma_existentes.py` (also in `--dry-run`) and saved in its CSV — use it to calibrate `UMBRAL_FONDO_DB`
-- Language: faster-whisper (`MODELO_WHISPER = "small"`) on Silero-VAD speech segments, probabilities weighted by seconds of speech; needs ≥ `MIN_SEGUNDOS_VOZ` (3 s) and prob ≥ `UMBRAL_IDIOMA` (0.60). For non-music videos AST must also see speech/singing ≥ `UMBRAL_VOZ_AST` (0.3) — blocks Whisper hallucinating a language on noise
+- Language: faster-whisper (`MODELO_WHISPER = "small"`) on Silero-VAD speech segments, probabilities weighted by seconds of speech; needs ≥ `MIN_SEGUNDOS_VOZ` (3 s) and prob ≥ `UMBRAL_IDIOMA` (0.45). For non-music videos AST must also see speech/singing ≥ `UMBRAL_VOZ_AST` (0.3) — blocks Whisper hallucinating a language on noise
 - Result (`"tags"` list): noise → nothing (keeps `Sound`); instrumental → `Music`; song with lyrics → `Music` + lyrics language; speech with quiet background music → language; speech with loud music → `Music` + language
 - New language tags are created in `tag` (type `VIDEO`) via `asegurar_tags_video()` — the frontend drops suggestions whose tag doesn't exist
 - `etiquetar_idioma_existentes.py` writes suggestions to `video_tag_temporal` (confirm=0) as **current real tags + detected tag**, because confirming in the backend replaces ALL video tags with the suggestion. Overwritten temporal rows are backed up to `salidas/` first; their `date_creation` is reset, so use `medir_error_tags.py --hasta` to keep them out of error metrics
