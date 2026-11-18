@@ -1,8 +1,9 @@
 """
 Detección de idioma hablado y de música en un video.
 
-  - Música: AST (clasificador de sonidos entrenado en AudioSet) decide si la música es lo
-    dominante. Alguien hablando con música de fondo NO cuenta como música.
+  - Música: AST (clasificador de sonidos entrenado en AudioSet) dice si hay música, y el volumen
+    relativo decide si es protagonista: en ventanas con voz se compara el nivel de las pausas
+    (donde solo suena la música) con el de la voz. Música de fondo bajita NO cuenta como música.
   - Idioma: faster-whisper sobre los tramos con voz (VAD Silero), solo si AST también
     confirma habla o canto (evita que Whisper "invente" idioma con ruido o instrumentales).
 
@@ -12,6 +13,7 @@ Tags resultantes por video:
   | Canción instrumental                    | Music                |
   | Canción con letra                       | Music + idioma letra |
   | Persona hablando (con o sin música)     | idioma               |
+  | Persona hablando + música a todo volumen| Music + idioma       |
 """
 import numpy as np
 import librosa
@@ -52,6 +54,16 @@ UMBRAL_MUSICA = 0.50
 UMBRAL_CANTO  = 0.30
 UMBRAL_HABLA  = 0.50
 
+# Volumen relativo (solo en ventanas con voz y con pausas suficientes para medir):
+# diferencia = nivel de las pausas (percentil 75) − nivel de la voz (mediana), en dB.
+# Si la música de las pausas suena más de UMBRAL_FONDO_DB por debajo de la voz, es música
+# de fondo y la ventana NO cuenta como música dominante (aunque AST la detecte).
+# Subirlo = más videos con Music; bajarlo = solo música muy fuerte.
+UMBRAL_FONDO_DB = 10.0
+MIN_SEGUNDOS_VOZ_VENTANA = 1.0  # menos voz que esto en la ventana = se trata como sin voz
+MIN_SEGUNDOS_PAUSA = 2.0        # menos pausa que esto = voz continua, no se puede medir el fondo
+DURACION_TRAMA_DB = 0.05        # tramas de 50 ms para medir el nivel
+
 # Fracción mínima de ventanas con música dominante para etiquetar el video como Music
 FRACCION_MUSICA = 0.5
 
@@ -64,7 +76,9 @@ UMBRAL_VOZ_AST = 0.30
 # Índices de AudioSet (id2label del modelo AST)
 IDX_MUSICA = [137]                                         # Music
 IDX_HABLA  = [0, 1, 2, 3, 4, 5, 7]                         # Speech, Male/Female/Child speech, Conversation, Narration, Speech synthesizer
-IDX_CANTO  = [27, 28, 32, 33, 34, 35, 36, 37, 254, 255, 266]  # Singing, Choir, ...singing, Rapping, Humming, Vocal music, A capella, Song
+# Solo voz cantada. NO incluye "Vocal music" (254) ni "Song" (266): AST las activa con casi
+# cualquier música, aunque nadie cante, y hacían que la música de fondo contara como dominante.
+IDX_CANTO  = [27, 28, 32, 33, 34, 35, 36, 37, 255]  # Singing, Choir, ...singing, Rapping, Humming, A capella
 
 TAG_MUSICA = "Music"
 
@@ -156,9 +170,13 @@ def _cargar_ventanas(ruta_video):
     return ventanas
 
 
-def _solo_voz(audio):
-    """Recorta el audio a los tramos con voz según el VAD. Devuelve (audio_voz, segundos_voz)."""
-    tramos = get_speech_timestamps(audio, vad_options=VadOptions())
+def _tramos_voz(audio):
+    """Tramos con voz según el VAD (Silero): lista de {"start", "end"} en muestras."""
+    return get_speech_timestamps(audio, vad_options=VadOptions())
+
+
+def _solo_voz(audio, tramos):
+    """Recorta el audio a los tramos con voz. Devuelve (audio_voz, segundos_voz)."""
     if not tramos:
         return np.zeros(0, dtype=np.float32), 0.0
     voz = np.concatenate([audio[t["start"]:t["end"]] for t in tramos])
@@ -185,17 +203,52 @@ def _probabilidades_sonido(audio):
     return float(musica), float(habla), float(canto)
 
 
-def _musica_dominante(p_musica, p_habla, p_canto):
-    return p_musica >= UMBRAL_MUSICA and (p_canto >= UMBRAL_CANTO or p_habla < UMBRAL_HABLA)
+def _niveles_db(audio):
+    """Nivel en dB de cada trama de DURACION_TRAMA_DB segundos."""
+    n = int(DURACION_TRAMA_DB * SAMPLE_RATE)
+    k = audio.size // n
+    if k == 0:
+        return np.zeros(0)
+    rms = np.sqrt(np.mean(audio[:k * n].reshape(k, n) ** 2, axis=1))
+    return 20 * np.log10(rms + 1e-10)
 
 
-def _detectar_lengua(ventanas):
+def _diferencia_fondo_db(audio, tramos):
+    """
+    Cuántos dB suenan las pausas (sin voz) respecto a la voz en la ventana.
+    ≈ 0 → lo que suena entre frases es tan fuerte como la voz (música protagonista);
+    muy negativo → música de fondo bajita (o silencio).
+    None si no se puede medir: sin voz (instrumental) o voz casi continua sin pausas.
+    El VAD ya agrega margen alrededor de cada tramo, así las colas de la voz no cuentan como pausa.
+    """
+    mascara = np.zeros(audio.size, dtype=bool)
+    for t in tramos:
+        mascara[t["start"]:t["end"]] = True
+    voz, pausas = audio[mascara], audio[~mascara]
+    if (voz.size < MIN_SEGUNDOS_VOZ_VENTANA * SAMPLE_RATE
+            or pausas.size < MIN_SEGUNDOS_PAUSA * SAMPLE_RATE):
+        return None
+    # Percentil 75 en las pausas: toma el nivel de la música aunque haya ratos de silencio
+    return float(np.percentile(_niveles_db(pausas), 75) - np.median(_niveles_db(voz)))
+
+
+def _musica_dominante(p_musica, p_habla, p_canto, dif_fondo_db):
+    if p_musica < UMBRAL_MUSICA:
+        return False
+    if dif_fondo_db is not None:
+        # Hay voz y pausas: decide el volumen de la música respecto a la voz
+        return dif_fondo_db >= -UMBRAL_FONDO_DB
+    # Sin voz (instrumental) o voz continua: criterio de AST
+    return p_canto >= UMBRAL_CANTO or p_habla < UMBRAL_HABLA
+
+
+def _detectar_lengua(ventanas, tramos_por_ventana):
     """Whisper sobre los tramos con voz. Devuelve (codigo, probabilidad, segundos_voz)."""
     votos     = {}
     total_voz = 0.0
-    for audio in ventanas:
-        voz, segundos = _solo_voz(audio)
-        if segundos < 1.0:
+    for audio, tramos in zip(ventanas, tramos_por_ventana):
+        voz, segundos = _solo_voz(audio, tramos)
+        if segundos < MIN_SEGUNDOS_VOZ_VENTANA:
             continue
         _, _, probabilidades = _obtener_whisper().detect_language(audio=voz)
         for codigo, prob in probabilidades:
@@ -215,7 +268,8 @@ def detectar_idioma(ruta_video):
     de la detección para el registro.
     """
     resultado = {"tags": [], "idioma": None, "codigo": None, "probabilidad": None,
-                 "segundos_voz": 0.0, "prob_musica": None, "prob_habla": None, "prob_canto": None}
+                 "segundos_voz": 0.0, "prob_musica": None, "prob_habla": None, "prob_canto": None,
+                 "dif_fondo_db": []}
 
     try:
         ventanas = _cargar_ventanas(ruta_video)
@@ -227,10 +281,14 @@ def detectar_idioma(ruta_video):
     if not ventanas:
         return resultado  # silencio: lo cubre el tag de "No sound"
 
-    # --- Música: ¿domina en suficientes ventanas? ---
+    # --- Música: ¿domina (y suena fuerte) en suficientes ventanas? ---
+    tramos  = [_tramos_voz(v) for v in ventanas]
+    difs    = [_diferencia_fondo_db(v, t) for v, t in zip(ventanas, tramos)]
     sonidos = [_probabilidades_sonido(v) for v in ventanas]
-    con_musica = sum(_musica_dominante(*p) for p in sonidos)
+    con_musica = sum(_musica_dominante(*p, d) for p, d in zip(sonidos, difs))
     es_musica = con_musica / len(sonidos) >= FRACCION_MUSICA
+
+    resultado["dif_fondo_db"] = [None if d is None else round(d, 1) for d in difs]
 
     resultado["prob_musica"] = round(max(p[0] for p in sonidos), 3)
     resultado["prob_habla"]  = round(max(p[1] for p in sonidos), 3)
@@ -239,7 +297,7 @@ def detectar_idioma(ruta_video):
     # --- Idioma (letra de la canción o habla) ---
     hay_voz = es_musica or max(resultado["prob_habla"], resultado["prob_canto"]) >= UMBRAL_VOZ_AST
     if hay_voz:
-        codigo, probabilidad, segundos = _detectar_lengua(ventanas)
+        codigo, probabilidad, segundos = _detectar_lengua(ventanas, tramos)
         resultado["segundos_voz"] = segundos
         if codigo is not None:
             resultado["codigo"]       = codigo

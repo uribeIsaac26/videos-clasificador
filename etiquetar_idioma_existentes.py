@@ -36,7 +36,7 @@ ARCHIVO_RESPALDO   = os.path.join(CARPETA_SALIDAS, "respaldo_video_tag_temporal_
 
 # "tag" guarda todos los tags detectados separados por "; " (ej. "Music; English")
 CAMPOS_RESULTADOS = ["video_id", "origen", "tag", "codigo", "probabilidad", "segundos_voz",
-                     "accion", "fecha", "prob_musica", "prob_habla", "prob_canto"]
+                     "accion", "fecha", "prob_musica", "prob_habla", "prob_canto", "dif_fondo_db"]
 
 
 def conectar_db():
@@ -236,6 +236,8 @@ def etiquetar_idioma_existentes(limite=None, dry_run=False, rehacer=False, corre
             detalle = ", ".join(deteccion.get("tags") or []) or "-"
             if deteccion.get("probabilidad") is not None:
                 detalle += f" (idioma {deteccion['codigo']} {deteccion['probabilidad']:.0%})"
+            if deteccion.get("dif_fondo_db"):
+                detalle += f" [fondo dB: {_fondo_db(deteccion['dif_fondo_db'])}]"
             print(f"{accion}: {detalle}")
             resumen[accion] = resumen.get(accion, 0) + 1
 
@@ -253,6 +255,7 @@ def etiquetar_idioma_existentes(limite=None, dry_run=False, rehacer=False, corre
                     "prob_musica":  _valor(deteccion.get("prob_musica")),
                     "prob_habla":   _valor(deteccion.get("prob_habla")),
                     "prob_canto":   _valor(deteccion.get("prob_canto")),
+                    "dif_fondo_db": _fondo_db(deteccion.get("dif_fondo_db")),
                 })
     except KeyboardInterrupt:
         print("\n⚠  Detenido por el usuario. Vuelve a correr el script para continuar donde quedó.")
@@ -265,6 +268,11 @@ def etiquetar_idioma_existentes(limite=None, dry_run=False, rehacer=False, corre
         print(f"   · {accion:<22} {cantidad}")
     if not dry_run:
         print(f"\n   Detalle por video → {ARCHIVO_RESULTADOS}")
+
+
+def _fondo_db(difs):
+    """Diferencia pausas−voz por ventana, p. ej. "-3.1; -18.4; -" ("-" = no se pudo medir)."""
+    return "; ".join("-" if d is None else f"{d:g}" for d in (difs or []))
 
 
 def _valor(v):
