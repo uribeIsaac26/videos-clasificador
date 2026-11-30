@@ -8,6 +8,7 @@ Multimodal AI video classification and duplicate detection system. It uses CLIP 
 1. Build a knowledge base of embeddings from tagged training videos stored in MySQL
 2. Classify new untagged videos via K-NN voting (K=5) with audio binary detection
 3. Detect near-duplicate videos within a tag using cosine similarity + Union-Find clustering
+4. Group the **images** of an `IMAGE` tag into photo-session albums (same person + same clothes) ordered by pose continuity (`generar_albumes.py` + `albumes/` package)
 
 ## Running the Scripts
 
@@ -48,6 +49,16 @@ python borrar_tags_idioma.py --borrar-pendientes --dry-run   # delete ALL pendin
 python detectar_duplicados.py Nature
 python detectar_duplicados.py Nature --umbral 0.98
 python -c "from detectar_duplicados import detectar_duplicados; detectar_duplicados('Nature', umbral=1.0)"
+
+# Image albums for an IMAGE tag (resumable; first run on a big tag takes hours on CPU)
+python generar_albumes.py <tag> --calibrar        # similarity distributions to pick thresholds, writes nothing
+python generar_albumes.py <tag> --dry-run         # CSV report in salidas/, writes nothing to the DB
+python generar_albumes.py <tag>                   # creates PENDIENTE albums / adds members
+python generar_albumes.py <tag> --umbral-ropa 0.88 --umbral-cara-misma 0.5 --anonimizar
+python generar_albumes.py <tag> --incluir-rechazadas   # reconsider images of rejected albums
+
+# Unit tests of the pure album algorithms (no DB/models needed)
+pytest tests/
 ```
 
 ## Environment Variables (`.env` file required)
@@ -100,13 +111,25 @@ DB_DATABASE=...
 - Complete-linkage clustering: a video joins a group only if it satisfies similarity ≥ `UMBRAL_DUPLICADO` (1.0) AND shares ≥ `MIN_TAGS_COMPARTIDOS` tags with EVERY current group member (avoids transitive false positives)
 - Group leader = video with highest average similarity to all group members
 
+**Image albums (`generar_albumes.py` + `albumes/`):**
+- Modules: `config` (constants), `entidades` (dataclasses, COCO keypoint indices, estado strings), `lectura` (EXIF orientation, first GIF frame, optional HEIC via `pillow-heif`, resize to `LADO_MAX` 1280), `senales` (models, lazy-loaded), `memoria` (cache), `agrupacion` / `orden` (pure functions, unit-tested in `tests/`), `persistencia` (SQL), `reporte` (CSV, summary, `--calibrar`)
+- Candidates: images with the tag and no active membership (member not `RECHAZADO` in an album not `RECHAZADO`); images in rejected albums are skipped unless `--incluir-rechazadas`
+- Signals per image (protagonist = largest person): YOLO11n-pose (`ultralytics`) bbox + 17 keypoints normalized by hip center / torso length; InsightFace `buffalo_l` (detection + recognition only) run on the **protagonist crop**; CLIP of the crop (clothes) and of the full image (scene)
+- Face relation: ≥ `UMBRAL_CARA_MISMA` same person (relaxes clothes threshold to `UMBRAL_ROPA_CON_CARA`), < `UMBRAL_CARA_DISTINTA` different person (**veto**), in between = ignored. Clothes decide (`UMBRAL_ROPA`); scene only breaks ties (`PESO_ESCENA`). Images without a person are always left out (`sin_persona`)
+- New images are first matched against existing albums of the tag (mean of top-3 clothes similarity, veto by face, never to an album where the image was `RECHAZADO`): pending album → added `PENDIENTE` and the whole album is reordered (overwrites a manual order of a not-yet-confirmed album); confirmed album → added `PENDIENTE` at the cheapest position, existing order untouched
+- Remaining images: top-`K_VECINOS` clothes neighbours computed in row blocks (`BLOQUE_FILAS`), then Kruskal from strongest link; two groups merge only if no face pair across them is "different person" (so a faceless photo can't bridge two people). Groups < `--min-album` are left as `suelta`
+- Order: start at the most "open" shot (legs visible, most keypoints, smallest bbox area), nearest neighbour by pose distance + 2-opt with fixed start; falls back to clothes distance when poses can't be compared
+- Writes one transaction per album, re-checking that each image is still free (`omitida_ya_en_album` otherwise). Per-image CSV `salidas/albumes_tag<id>_<fecha>.csv`; face embeddings never leave the `.pkl`
+- `memoria_imagenes.pkl`: signals per `image.id` (float16), atomic writes, checkpoint every `GUARDAR_CADA` (100), Ctrl+C saves and exits 130 without writing albums; incompatible/corrupt file is backed up to `.pkl.bak` and recomputed (bump `VERSION_SENALES` when extraction changes). Unreadable files are reported as `error_lectura` and retried next run
+- Tables `image_album` / `image_album_member` are owned by the backend (`ddl-auto`); the script never creates them
+
 **Persistence:**
 - `memoria_multimodal_ia.pkl` — cached embeddings for all training videos (gitignored). Kept in sync incrementally by `sincronizar_memoria()` before every batch: embeds only new tagged videos, refreshes tags of existing ones (no re-embedding), drops untagged ones, recomputes if `video_path` changed. Written atomically (`.tmp` + `os.replace`), checkpointed every `GUARDAR_CADA` (100) new videos. Videos whose file is missing or whose visual embedding fails are not stored and are retried on the next sync.
 - MySQL DB — source of video paths/tags and destination for classification/duplicate results
 
 ## Tag Names Are Confidential
 
-The user cannot share real tag names. Never ask for them or for name listings. Reports meant to be shared must support `--anonimizar` / `anonimizar=True` (`anonimizar.py`: name → `#<tag.id>` of type `VIDEO`, `#?` if not found); refer to tags by ID. Only generic names already in code (Sound/No Sound, Music, language names) are known.
+The user cannot share real tag names. Never ask for them or for name listings. Reports meant to be shared must support `--anonimizar` / `anonimizar=True` (`anonimizar.py`: name → `#<tag.id>` of type `VIDEO` by default, `obtener_mapa_anonimo(conexion, tipo="IMAGE")` for image tags, `#?` if not found; `generar_albumes.py --anonimizar` prints the tag as `#<id>` and its CSV file name always uses the id); refer to tags by ID. Only generic names already in code (Sound/No Sound, Music, language names) are known.
 
 ## Key Tuning Constants
 
@@ -119,10 +142,18 @@ The user cannot share real tag names. Never ask for them or for name listings. R
 | `UMBRAL_DUPLICADO` | detectar_duplicados | `1.0` | Cosine sim threshold to consider two videos duplicates (overridable via `--umbral`) |
 | `UMBRAL_FONDO_DB` | detectar_idioma | `10.0` | dB the music in speech pauses may be below the voice and still count as `Music` (raise = more Music) |
 | `MIN_TAGS_COMPARTIDOS` | detectar_duplicados | `3` | Min shared tags for two videos to be compared visually at all |
+| `UMBRAL_ROPA` | albumes/config | `0.85` | Clothes similarity to link two photos without a matching face (`--umbral-ropa`) |
+| `UMBRAL_ROPA_CON_CARA` | albumes/config | `0.75` | Clothes similarity when faces match (`--umbral-ropa-cara`) |
+| `UMBRAL_CARA_MISMA` / `UMBRAL_CARA_DISTINTA` | albumes/config | `0.45` / `0.25` | Same person / different person (veto); calibrate with `--calibrar` |
+| `K_VECINOS` | albumes/config | `30` | Clothes neighbours considered per image when grouping |
+| `MIN_ALBUM` | albumes/config | `2` | Minimum images per album (`--min-album`) |
 
 ## Models Used
 
 - **CLIP**: `openai/clip-vit-base-patch32` — vision embeddings
 - **CLAP**: `HTSAT-tiny` (via `laion_clap`) — audio embeddings, initialized with `enable_fusion=False`
 
-Both models run on GPU if available, falling back to CPU automatically.
+- **YOLO11n-pose** (`ultralytics`, AGPL) — person boxes + 17 COCO keypoints (albums)
+- **InsightFace `buffalo_l`** (ArcFace on `onnxruntime`, non-commercial weights) — face embeddings (albums); on macOS `insightface` usually builds from source: needs Xcode CLT + `Cython`, Python 3.10–3.12
+
+All models run on GPU (`cuda`) if available, falling back to CPU automatically.

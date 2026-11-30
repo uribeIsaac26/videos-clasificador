@@ -20,6 +20,12 @@ soundfile
 audioread
 yt-dlp
 
+# --- ALBUMES DE IMAGENES (generar_albumes.py) ---
+ultralytics             # YOLO11n-pose: personas + 17 keypoints
+insightface             # deteccion + ArcFace (buffalo_l); en Mac requiere Xcode CLT y Cython
+onnxruntime             # motor de inferencia de InsightFace
+# pillow-heif           # opcional: lectura de fotos HEIC/HEIF
+
 # --- CLASIFICACIÓN Y MÉTRICAS ---
 scikit-learn
 scipy
@@ -27,3 +33,6 @@ scipy
 # --- UTILIDADES ---
 tqdm
 python-dotenv
+
+# --- TESTS ---
+pytest

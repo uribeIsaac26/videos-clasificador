@@ -4,10 +4,10 @@ reportes sin exponer los nombres reales.
 """
 
 
-def obtener_mapa_anonimo(conexion):
-    """Devuelve {nombre_en_minúsculas: "#id"} con los tags de video de la DB."""
+def obtener_mapa_anonimo(conexion, tipo="VIDEO"):
+    """Devuelve {nombre_en_minúsculas: "#id"} con los tags del tipo dado (VIDEO, IMAGE o MANGA) de la DB."""
     cursor = conexion.cursor()
-    cursor.execute("SELECT id, name FROM tag WHERE type = 'VIDEO' ORDER BY id")
+    cursor.execute("SELECT id, name FROM tag WHERE type = %s ORDER BY id", (tipo,))
     mapa = {}
     for tag_id, nombre in cursor.fetchall():
         mapa.setdefault((nombre or "").strip().lower(), f"#{tag_id}")  # si hay duplicados, gana el id menor

@@ -4,3 +4,5 @@ __pycache__/
 memoria_multimodal_ia.pkl
 *.pkl.tmp
 salidas/
+*.pkl.bak
+yolo11n-pose.pt
