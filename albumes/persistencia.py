@@ -103,6 +103,16 @@ def obtener_albumes_existentes(conexion, tag_id):
         cursor.close()
 
 
+def _iniciar_transaccion(conexion):
+    """
+    Con autocommit apagado, los SELECT previos dejan abierta una transaccion implicita y
+    start_transaction() falla con "Transaction already in progress": se cierra antes (solo eran lecturas).
+    """
+    if conexion.in_transaction:
+        conexion.commit()
+    conexion.start_transaction()
+
+
 def _con_membresia_activa(cursor, image_ids):
     if not image_ids:
         return set()
@@ -123,7 +133,7 @@ def crear_album(conexion, tag_id, grupo, min_album):
     """
     cursor = conexion.cursor()
     try:
-        conexion.start_transaction()
+        _iniciar_transaccion(conexion)
         ocupadas = _con_membresia_activa(cursor, grupo.image_ids)
         ids = [i for i in grupo.image_ids if i not in ocupadas]
         omitidas = [i for i in grupo.image_ids if i in ocupadas]
@@ -159,7 +169,7 @@ def actualizar_album_existente(conexion, album_id, secuencia, nuevas):
     """
     cursor = conexion.cursor()
     try:
-        conexion.start_transaction()
+        _iniciar_transaccion(conexion)
         ocupadas = _con_membresia_activa(cursor, list(nuevas))
         omitidas = [i for i in nuevas if i in ocupadas]
         insertadas = [i for i in nuevas if i not in ocupadas]
@@ -233,7 +243,7 @@ def sincronizar_album_sueltas(conexion, tag_id, titulo, album, orden_final):
     """
     cursor = conexion.cursor()
     try:
-        conexion.start_transaction()
+        _iniciar_transaccion(conexion)
         ocupadas = _con_membresia_activa(cursor, list(orden_final))
         orden_final = [i for i in orden_final if i not in ocupadas]
         activos = set(album["activos_en_orden"]) if album else set()
