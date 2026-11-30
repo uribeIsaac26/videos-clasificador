@@ -103,8 +103,12 @@ class ExtractorSenales:
 
         entradas = self._clip_processor(images=imagenes, return_tensors="pt").to(self.dispositivo)
         with torch.no_grad():
-            emb = self._clip_model.get_image_features(**entradas)
-        emb = emb.detach().cpu().numpy().astype(np.float32)
+            salida = self._clip_model.get_image_features(**entradas)
+        # Segun la version de transformers devuelve un tensor o un ModelOutput (mismo ajuste que ia_video_service.py)
+        tensor = salida if isinstance(salida, torch.Tensor) else getattr(salida, "pooler_output", None)
+        if tensor is None:
+            tensor = salida[0]
+        emb = tensor.detach().cpu().numpy().astype(np.float32)
         return [_normalizar(e) for e in emb]
 
     def _protagonista(self, imagen):

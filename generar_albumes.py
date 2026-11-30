@@ -77,7 +77,11 @@ def generar_albumes(tag_name, umbrales=None, min_album=config.MIN_ALBUM, dry_run
         from albumes.senales import ExtractorSenales  # importa torch/modelos solo si hay trabajo
 
         memoria = cargar_memoria()
-        errores = sincronizar(memoria, candidatas + imagenes_miembros, ExtractorSenales())
+        imagenes = candidatas + imagenes_miembros
+        errores = sincronizar(memoria, imagenes, ExtractorSenales())
+        if imagenes and len(errores) == len(imagenes):
+            print("Ninguna imagen se pudo analizar; revisa los motivos de arriba (BASE_PATH, formatos, dependencias).")
+            return {"errores": len(errores)}
 
         if calibrar:
             mostrar_calibracion([c["id"] for c in candidatas] + [m["id"] for m in imagenes_miembros],

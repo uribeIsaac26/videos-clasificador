@@ -6,6 +6,7 @@ Los embeddings faciales solo viven en este archivo local (gitignored).
 import os
 import pickle
 import shutil
+from collections import Counter
 
 from tqdm import tqdm
 
@@ -70,7 +71,7 @@ def sincronizar(memoria: dict, imagenes: list, extractor, ruta=config.MEMORIA_FI
                 errores[img["id"]] = str(e)
                 continue
             except Exception as e:  # fallo de inferencia: no detiene el lote (R-3)
-                errores[img["id"]] = f"error de analisis ({type(e).__name__})"
+                errores[img["id"]] = f"error de analisis ({type(e).__name__}: {str(e)[:120]})"
                 continue
             nuevas += 1
             if nuevas % config.GUARDAR_CADA == 0:
@@ -80,4 +81,14 @@ def sincronizar(memoria: dict, imagenes: list, extractor, ruta=config.MEMORIA_FI
         print(f"\nInterrumpido: {nuevas} imagen(es) nuevas guardadas en {ruta}; la proxima corrida continua.")
         raise
     guardar_memoria(memoria, ruta)
+    imprimir_errores(errores, len(pendientes))
     return errores
+
+
+def imprimir_errores(errores: dict, total: int) -> None:
+    """Resumen de fallos por motivo; se reintentan en la proxima corrida."""
+    if not errores:
+        return
+    print(f"  ⚠ {len(errores)} de {total} imagen(es) no se pudieron analizar (se reintentan en la proxima corrida):")
+    for motivo, cantidad in Counter(errores.values()).most_common(5):
+        print(f"     {cantidad:>5} × {motivo}")
