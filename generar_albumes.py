@@ -21,9 +21,10 @@ from albumes.memoria import cargar_memoria, sincronizar
 from albumes.orden import insertar_en_secuencia, ordenar_por_pose
 from albumes.persistencia import (
     actualizar_album_existente, conectar_db, crear_album, obtener_albumes_existentes,
-    obtener_imagenes_candidatas, obtener_tag_imagen,
+    obtener_album_sueltas, obtener_imagenes_candidatas, obtener_tag_imagen, sincronizar_album_sueltas,
 )
 from albumes.reporte import escribir_reporte, imprimir_resumen, mostrar_calibracion
+from albumes.sueltas import planificar_sueltas
 
 
 def _insertar_conservando_sin_senales(activos, memoria, nuevas):
@@ -40,6 +41,39 @@ def _insertar_conservando_sin_senales(activos, memoria, nuevas):
         siguiente = next((y for y in resultado[pos + 1:] if y not in nuevas), None)
         completa.insert(completa.index(siguiente) if siguiente is not None else len(completa), x)
     return completa
+
+
+def _sincronizar_sueltas(conexion, tag_id, nombre_tag, resultados, errores, dry_run, resumen):
+    """
+    Album de sueltas (titulo = nombre del tag): queda con todas las imagenes que no entraron a ningun album
+    (suelta + sin_persona) y conserva las que fallaron en el analisis si ya estaban (FRS-4, FRS-5).
+    Se ejecuta despues de escribir los albumes normales.
+    """
+    album = obtener_album_sueltas(conexion, tag_id)
+    filas_sueltas = [r for r in resultados if r.accion in ("suelta", "sin_persona")]
+    finales = {r.image_id for r in filas_sueltas}
+    if album:
+        finales |= {i for i in errores if i in set(album["activos_en_orden"])}
+    actuales = album["activos_en_orden"] if album else []
+    orden_final, entran, salen = planificar_sueltas(actuales, finales)
+
+    album_id = album["id"] if album else None
+    if not dry_run and (entran or salen or (album is None and orden_final)):
+        try:
+            album_id, entran, salen = sincronizar_album_sueltas(conexion, tag_id, nombre_tag, album, orden_final)
+        except Exception as e:  # R9.5: no invalida los albumes ya escritos
+            print(f"  ⚠ No se pudo actualizar el album de sueltas: {e}")
+            return
+
+    etiqueta = str(album_id) if album_id is not None else "sueltas"
+    posicion = {image_id: i for i, image_id in enumerate(orden_final)}
+    for fila in filas_sueltas:
+        fila.accion = "en_sueltas"
+        fila.album = etiqueta
+        fila.orden = posicion.get(fila.image_id)
+    resumen["en_sueltas"] = len(orden_final)
+    resumen["entraron_sueltas"] = len(entran)
+    resumen["salieron_sueltas"] = len(salen)
 
 
 def _fila(image_id, memoria, accion, **extra):
@@ -61,10 +95,11 @@ def generar_albumes(tag_name, umbrales=None, min_album=config.MIN_ALBUM, dry_run
     umbrales = umbrales or Umbrales()
     conexion = conectar_db()
     try:
-        tag_id = obtener_tag_imagen(conexion, tag_name)
-        if tag_id is None:
+        tag = obtener_tag_imagen(conexion, tag_name)
+        if tag is None:
             print("El tag no existe o no es de tipo IMAGE.")
             return None
+        tag_id, nombre_tag = tag
         etiqueta = f"#{tag_id}" if anonimizar else tag_name
 
         candidatas = obtener_imagenes_candidatas(conexion, tag_id, incluir_rechazadas)
@@ -108,6 +143,7 @@ def generar_albumes(tag_name, umbrales=None, min_album=config.MIN_ALBUM, dry_run
             "con_pose": sum(memoria[i].tiene_pose for i in con_persona), "sin_persona": len(sin_persona),
             "albumes_nuevos": 0, "imagenes_en_nuevos": 0, "agregadas_pendientes": 0,
             "agregadas_confirmados": 0, "sueltas": len(sueltas), "vetos": n_vetos, "omitidas": 0,
+            "en_sueltas": 0, "entraron_sueltas": 0, "salieron_sueltas": 0,
         }
 
         for image_id, motivo in sueltas.items():
@@ -181,6 +217,8 @@ def generar_albumes(tag_name, umbrales=None, min_album=config.MIN_ALBUM, dry_run
             resumen["albumes_nuevos"] += 1
             resumen["imagenes_en_nuevos"] += len(miembros)
             resumen["omitidas"] += len(omitidas)
+
+        _sincronizar_sueltas(conexion, tag_id, nombre_tag, resultados, errores, dry_run, resumen)
 
         resumen["reporte"] = escribir_reporte(resultados, tag_id)
         resumen["segundos"] = time.time() - inicio

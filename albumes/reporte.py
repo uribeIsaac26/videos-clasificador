@@ -42,6 +42,8 @@ def imprimir_resumen(resumen: dict) -> None:
         ("Agregadas a albumes pendientes", resumen["agregadas_pendientes"]),
         ("Agregadas a albumes confirmados (pendientes de aceptar)", resumen["agregadas_confirmados"]),
         ("Sueltas (sin grupo)", resumen["sueltas"]),
+        ("En album de sueltas (total / entraron / salieron)",
+         f"{resumen.get('en_sueltas', 0)} / {resumen.get('entraron_sueltas', 0)} / {resumen.get('salieron_sueltas', 0)}"),
         ("Uniones bloqueadas por caras distintas", resumen["vetos"]),
         ("Omitidas (ya estaban en otro album)", resumen["omitidas"]),
         ("Tiempo", f"{resumen['segundos']:.0f} s"),
